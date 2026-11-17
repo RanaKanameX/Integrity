@@ -1,0 +1,6 @@
+/target
+/gen
+*.res
+*.o
+*.pdb
+.DS_Store
