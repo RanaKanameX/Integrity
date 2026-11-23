@@ -9,7 +9,7 @@
 流式分块处理，超大文件与空文件一样从容。</p>
 
 <p>
-<img src="assets/badges/version.svg" alt="version 2.0.0"/>
+<img src="assets/badges/version.svg" alt="version 2.0.1"/>
 <img src="assets/badges/license.svg" alt="MIT License"/>
 <img src="assets/badges/platform.svg" alt="Windows 10 1803+"/>
 <img src="assets/badges/rust.svg" alt="Rust 1.77+"/>
