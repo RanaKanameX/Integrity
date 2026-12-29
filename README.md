@@ -1,22 +1,20 @@
-<div align="center">
-
-<img src="assets/app.svg" width="96" alt="Integrity Logo"/>
-
-<h1>Integrity</h1>
-
-<p><strong>Windows 本地文件哈希计算与校验工具</strong><br/>
-一次读取，同时计算 MD5 · SHA-1 · SHA-256 · SHA-512；<br/>
-流式分块处理，超大文件与空文件一样从容。</p>
-
-<p>
-<img src="assets/badges/version.svg" alt="version 2.1.0"/>
-<img src="assets/badges/license.svg" alt="MIT License"/>
-<img src="assets/badges/platform.svg" alt="Windows 10 1803+"/>
-<img src="assets/badges/rust.svg" alt="Rust 1.77+"/>
-<img src="assets/badges/gpui.svg" alt="GPUI 0.3"/>
+<p align="center">
+  <img src="assets/app.svg" width="112" height="112" alt="Integrity">
 </p>
 
-</div>
+<h1 align="center">Integrity</h1>
+
+<p align="center">Windows 本地文件哈希计算与校验工具</p>
+
+<p align="center">
+  <img alt="version" src="https://img.shields.io/badge/version-2.1.1-0078D4?style=flat-square">&nbsp;
+  <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4?style=flat-square&logo=windows11&logoColor=white">&nbsp;
+  <img alt="rust" src="https://img.shields.io/badge/rust-1.77%2B-000000?style=flat-square&logo=rust&logoColor=white">&nbsp;
+  <img alt="gpui" src="https://img.shields.io/badge/gpui-0.3-3D7A52?style=flat-square">&nbsp;
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-3D7A52?style=flat-square">
+</p>
+
+<p align="center"><sub>一次读取，同时计算 MD5 · SHA-1 · SHA-256 · SHA-512，流式分块处理，超大文件与空文件一样从容。<br>单个 exe，双击即用，不联网，全部处理在本机完成。</sub></p>
 
 ---
 
@@ -81,7 +79,7 @@ scripts/build-cross.sh
 
 脚本使用 `cargo-xwin`（自动拉取 Windows SDK/CRT）+ `lld-link`，产物为 `target/x86_64-pc-windows-msvc/release/Integrity.exe`。交叉构建时通过 `GPUI_SHADERS_DIR` 提供预先用 `fxc.exe` 编译好的 16 个 `.cso` 着色器（来自 Windows 上同版本 `gpui_renderer_d3d11` 的 `OUT_DIR`）。
 
-`assets/windows/resources.res` 由 `llvm-rc /nologo /fo assets/windows/resources.res assets/windows/app.rc` 生成并随源码提供，由 `build.rs` 通过 `rustc-link-arg-bins` 链入；版本号 2.1.0 写入 `app.rc`，图标源文件为 `assets/app.svg`（可用 `scripts/gen_assets.py` 重新生成 `assets/app.ico`、`assets/windows/app.ico` 与 `assets/icon64.rgba`）。
+`assets/windows/resources.res` 由 `llvm-rc /nologo /fo assets/windows/resources.res assets/windows/app.rc` 生成并随源码提供，由 `build.rs` 通过 `rustc-link-arg-bins` 链入；版本号 2.1.1 写入 `app.rc`，图标源文件为 `assets/app.svg`（可用 `scripts/gen_assets.py` 重新生成 `assets/app.ico`、`assets/windows/app.ico` 与 `assets/icon64.rgba`）。
 
 构建时通过 `--remap-path-prefix` 重映射编译路径，产物内的 panic 位置信息不携带构建机的绝对路径（依赖统一映射到 `/dep/...`，本项目映射到 `/integrity/...`）。
 

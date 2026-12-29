@@ -1041,7 +1041,7 @@ impl IntegrityApp {
                     .font(sans_font(FontWeight::NORMAL))
                     .text_size(px(12.))
                     .text_color(p.t3)
-                    .child("2.1.0")
+                    .child("2.1.1")
                     .child("GPUI"),
             )
     }
@@ -2616,7 +2616,7 @@ impl IntegrityApp {
                 .min_w(px(0.))
                 .child(kv2_row(
                     t(lang, "version"),
-                    "2.1.0",
+                    "2.1.1",
                     t(lang, "build"),
                     format!("GPUI 0.3 · Rust · {}", env!("INTEGRITY_TARGET")),
                     p,
