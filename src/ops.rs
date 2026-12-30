@@ -186,48 +186,86 @@ pub fn run_verify_manifest_job(
     cancel: &AtomicBool,
     on_progress: &(dyn Fn(VerifyProgress) + Sync),
 ) -> VerifyOutcome {
-    let bytes = match std::fs::read(manifest_path) {
-        Ok(b) => b,
-        Err(e) => {
-            return VerifyOutcome {
-                canceled: false,
-                rows: Vec::new(),
-                checks: None,
-                error: Some(e.to_string()),
-            };
-        }
-    };
-    let parsed = manifest::parse_manifest_bytes(&bytes);
-    let mname = manifest_path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| manifest_path.to_string_lossy().into_owned());
-    let manifest_dir = manifest_path.parent().map(PathBuf::from).unwrap_or_default();
+    let paths = [manifest_path.to_path_buf()];
+    run_verify_manifests_job(&paths, targets, chunk, threads, cancel, on_progress)
+}
+
+/// 批量清单校验：一次载入多份清单（如同时拖入 001.sha256 与 002.sha256），
+/// 各清单条目分别在其所在目录解析同名目标文件，再回落到所选目标文件。
+/// 行按清单顺序汇总，`manifest` 字段记录来源清单名，输入检查计数合并累计。
+pub fn run_verify_manifests_job(
+    manifest_paths: &[PathBuf],
+    targets: &[PathBuf],
+    chunk: usize,
+    threads: usize,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(VerifyProgress) + Sync),
+) -> VerifyOutcome {
+    struct ManifestJob {
+        name: String,
+        dir: PathBuf,
+        entries: Vec<manifest::Entry>,
+    }
+
+    let single = manifest_paths.len() == 1;
+    let mut jobs: Vec<ManifestJob> = Vec::with_capacity(manifest_paths.len());
+    let mut checks = Checks::default();
+    for manifest_path in manifest_paths {
+        let mname = manifest_path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| manifest_path.to_string_lossy().into_owned());
+        let bytes = match std::fs::read(manifest_path) {
+            Ok(b) => b,
+            Err(e) => {
+                return VerifyOutcome {
+                    canceled: false,
+                    rows: Vec::new(),
+                    checks: None,
+                    error: Some(if single {
+                        e.to_string()
+                    } else {
+                        format!("{}: {}", mname, e)
+                    }),
+                };
+            }
+        };
+        let parsed = manifest::parse_manifest_bytes(&bytes);
+        checks.merge(&parsed.checks);
+        let manifest_dir = manifest_path.parent().map(PathBuf::from).unwrap_or_default();
+        jobs.push(ManifestJob {
+            name: mname,
+            dir: manifest_dir,
+            entries: parsed.entries,
+        });
+    }
+
     let target_paths: Vec<PathBuf> = targets.to_vec();
     let should_cancel = || cancel.load(Ordering::SeqCst);
-
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
         .build()
         .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap());
 
-    let total = parsed.entries.len();
+    let flat: Vec<(&ManifestJob, &manifest::Entry)> = jobs
+        .iter()
+        .flat_map(|job| job.entries.iter().map(move |e| (job, e)))
+        .collect();
+    let total = flat.len();
     let rows: Vec<VerifyRow> = pool.install(|| {
         use rayon::prelude::*;
         let counter = std::sync::atomic::AtomicUsize::new(0);
-        parsed
-            .entries
-            .par_iter()
-            .map(|e| {
+        flat.par_iter()
+            .map(|(job, e)| {
                 let done = counter.fetch_add(1, Ordering::SeqCst) + 1;
                 on_progress(VerifyProgress { done, total });
                 if cancel.load(Ordering::SeqCst) {
-                    let mut r = VerifyRow::from_entry(e, &mname);
+                    let mut r = VerifyRow::from_entry(e, &job.name);
                     r.status = VerifyStatus::Error;
                     r.reason = Some("已取消".into());
                     return r;
                 }
-                let mut r = VerifyRow::from_entry(e, &mname);
+                let mut r = VerifyRow::from_entry(e, &job.name);
                 if let Some(reason) = &e.reason {
                     r.status = VerifyStatus::Error;
                     r.reason = Some(reason.clone());
@@ -235,7 +273,7 @@ pub fn run_verify_manifest_job(
                 }
                 // 目标定位：清单同目录相对路径优先，其次与所选目标按名称匹配
                 let resolved = {
-                    let direct = manifest_dir.join(&e.name);
+                    let direct = job.dir.join(&e.name);
                     if direct.is_file() {
                         Some(direct)
                     } else {
@@ -288,7 +326,7 @@ pub fn run_verify_manifest_job(
     VerifyOutcome {
         canceled: cancel.load(Ordering::SeqCst),
         rows,
-        checks: Some(parsed.checks),
+        checks: Some(checks),
         error: None,
     }
 }
@@ -798,6 +836,82 @@ mod tests {
         fs::write(&mpath2, &mtext2).unwrap();
         let outcome = run_verify_manifest_job(&mpath2, &[moved_file], 4096, 1, &cancel, &|_| {});
         assert_eq!(outcome.rows[0].status, VerifyStatus::Match);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_multi_manifest_job_matches_corresponding_files() {
+        let dir = tmp_dir("verifymulti");
+        let f1 = dir.join("001");
+        let f2 = dir.join("002");
+        fs::write(&f1, b"one").unwrap();
+        fs::write(&f2, b"two").unwrap();
+        let h1 = hash_bytes(b"one", &[Algo::Sha256]).get(&Algo::Sha256).unwrap().clone();
+        let h2 = hash_bytes(b"two", &[Algo::Sha256]).get(&Algo::Sha256).unwrap().clone();
+        let m1 = dir.join("001.sha256");
+        let m2 = dir.join("002.sha256");
+        fs::write(&m1, format!("{}  001\n", h1)).unwrap();
+        fs::write(&m2, format!("{}  002\n", h2)).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let progress_count = std::sync::atomic::AtomicUsize::new(0);
+        let out = run_verify_manifests_job(
+            &[m1.clone(), m2.clone()],
+            &[],
+            4096,
+            2,
+            &cancel,
+            &|_p| {
+                progress_count.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert!(out.error.is_none());
+        assert!(!out.canceled);
+        assert_eq!(progress_count.load(Ordering::SeqCst), 2);
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.rows[0].file, "001");
+        assert_eq!(out.rows[0].status, VerifyStatus::Match);
+        assert_eq!(out.rows[0].manifest, "001.sha256");
+        assert_eq!(out.rows[1].file, "002");
+        assert_eq!(out.rows[1].status, VerifyStatus::Match);
+        assert_eq!(out.rows[1].manifest, "002.sha256");
+        let checks = out.checks.as_ref().unwrap();
+        assert_eq!(checks.passed, 2);
+        assert_eq!(checks.blocked(), 0);
+
+        // 清单各自从所在目录解析相对路径的条目
+        let d1 = dir.join("sub1");
+        let d2 = dir.join("sub2");
+        fs::create_dir_all(&d1).unwrap();
+        fs::create_dir_all(&d2).unwrap();
+        fs::write(d1.join("data.bin"), b"alpha").unwrap();
+        fs::write(d2.join("data.bin"), b"beta").unwrap();
+        let ha = hash_bytes(b"alpha", &[Algo::Sha256]).get(&Algo::Sha256).unwrap().clone();
+        let hb = hash_bytes(b"beta", &[Algo::Sha256]).get(&Algo::Sha256).unwrap().clone();
+        let s1 = d1.join("data.sha256");
+        let s2 = d2.join("data.sha256");
+        fs::write(&s1, format!("{}  data.bin\n", ha)).unwrap();
+        fs::write(&s2, format!("{}  data.bin\n", hb)).unwrap();
+        let out = run_verify_manifests_job(&[s1, s2], &[], 4096, 2, &cancel, &|_| {});
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.rows[0].status, VerifyStatus::Match);
+        assert_eq!(out.rows[1].status, VerifyStatus::Match);
+
+        // 其中一份清单被改错 → 仅对应行失败，另一份仍匹配
+        let wrong = "0".repeat(64);
+        fs::write(&m2, format!("{}  002\n", wrong)).unwrap();
+        let out = run_verify_manifests_job(&[m1, m2], &[], 4096, 2, &cancel, &|_| {});
+        assert!(out.error.is_none());
+        assert_eq!(out.rows[0].status, VerifyStatus::Match);
+        assert_eq!(out.rows[1].status, VerifyStatus::Mismatch);
+
+        // 汇总输入检查计数：第二份清单含路径越界条目
+        let bad = dir.join("003.sha256");
+        fs::write(&bad, format!("{}  ../evil.bin\n", wrong)).unwrap();
+        let out = run_verify_manifests_job(&[dir.join("001.sha256"), bad], &[], 4096, 1, &cancel, &|_| {});
+        let checks = out.checks.as_ref().unwrap();
+        assert_eq!(checks.traversal, 1);
+        assert_eq!(checks.passed, 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

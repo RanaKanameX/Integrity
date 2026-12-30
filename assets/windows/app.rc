@@ -2,8 +2,8 @@
 1 24 "app.manifest"
 
 1 VERSIONINFO
-FILEVERSION 2,1,1,0
-PRODUCTVERSION 2,1,1,0
+FILEVERSION 2,1,2,0
+PRODUCTVERSION 2,1,2,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x00040004L
@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Integrity contributors"
             VALUE "FileDescription", "Integrity"
-            VALUE "FileVersion", "2.1.1"
+            VALUE "FileVersion", "2.1.2"
             VALUE "InternalName", "Integrity"
             VALUE "LegalCopyright", "MIT License"
             VALUE "OriginalFilename", "Integrity.exe"
             VALUE "ProductName", "Integrity"
-            VALUE "ProductVersion", "2.1.1"
+            VALUE "ProductVersion", "2.1.2"
         END
     END
     BLOCK "VarFileInfo"

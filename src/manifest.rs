@@ -25,6 +25,16 @@ impl Checks {
     pub fn blocked(&self) -> usize {
         self.traversal + self.absolute + self.control + self.format + self.encoding
     }
+
+    /// 累加另一份清单的检查计数（批量校验多份清单时合并展示）。
+    pub fn merge(&mut self, o: &Checks) {
+        self.traversal += o.traversal;
+        self.absolute += o.absolute;
+        self.control += o.control;
+        self.format += o.format;
+        self.encoding += o.encoding;
+        self.passed += o.passed;
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

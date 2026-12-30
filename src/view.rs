@@ -1041,7 +1041,7 @@ impl IntegrityApp {
                     .font(sans_font(FontWeight::NORMAL))
                     .text_size(px(12.))
                     .text_color(p.t3)
-                    .child("2.1.1")
+                    .child("2.1.2")
                     .child("GPUI"),
             )
     }
@@ -1842,19 +1842,28 @@ impl IntegrityApp {
         page = page.child(section(t(lang, "inputChecks"), grid, p));
 
         // ---- 清单 / 目标文件 ----
-        let m_card: AnyElement = if let Some(m) = &self.verify.manifest {
+        let m_card: AnyElement = if !self.verify.manifests.is_empty() {
+            let n = self.verify.manifests.len();
+            let (title, sub) = if n == 1 {
+                let m = &self.verify.manifests[0];
+                (
+                    m.name.clone(),
+                    format!("{} · {} {}", m.path, m.lines, t(lang, "lines")),
+                )
+            } else {
+                let names = self
+                    .verify
+                    .manifests
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                (format!("{} {}", n, t(lang, "manifests")), names)
+            };
             filecard(true, p)
                 .min_w(px(0.))
                 .child(fileicon(LIST, p))
-                .child(
-                    filemeta()
-                        .child(file_name(m.name.clone(), p))
-                        .child(file_sub(
-                            format!("{} · {} {}", m.path, m.lines, t(lang, "lines")),
-                            true,
-                            p,
-                        )),
-                )
+                .child(filemeta().child(file_name(title, p)).child(file_sub(sub, true, p)))
                 .child(
                     row()
                         .flex_none()
@@ -1882,7 +1891,11 @@ impl IntegrityApp {
                 .child(
                     filemeta()
                         .child(drop_hint(t(lang, "dropManifest"), p))
-                        .child(file_sub(".sha256 · .sha1 · .md5", true, p)),
+                        .child(file_sub(
+                            format!(".sha256 · .sha1 · .md5 · {}", t(lang, "multi")),
+                            true,
+                            p,
+                        )),
                 )
                 .child(
                     btn("m-pick", BtnKind::Normal, true, p, t(lang, "pickManifest")).on_click(
@@ -1988,8 +2001,9 @@ impl IntegrityApp {
         let manual = !self.exp_input.read(cx).value().trim().is_empty();
         let left = if manual {
             t(lang, "manual").to_string()
-        } else if let Some(m) = &self.verify.manifest {
-            format!("{} {}", m.entries, t(lang, "entries"))
+        } else if !self.verify.manifests.is_empty() {
+            let total_entries: usize = self.verify.manifests.iter().map(|m| m.entries).sum();
+            format!("{} {}", total_entries, t(lang, "entries"))
         } else {
             format!("{} —", t(lang, "manifest"))
         };
@@ -2616,7 +2630,7 @@ impl IntegrityApp {
                 .min_w(px(0.))
                 .child(kv2_row(
                     t(lang, "version"),
-                    "2.1.1",
+                    "2.1.2",
                     t(lang, "build"),
                     format!("GPUI 0.3 · Rust · {}", env!("INTEGRITY_TARGET")),
                     p,

@@ -5,7 +5,6 @@
 //! 设置持久化与主题跟随系统。
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -70,7 +69,7 @@ impl CalcState {
 }
 
 pub struct VerifyState {
-    pub manifest: Option<ManifestInfo>,
+    pub manifests: Vec<ManifestInfo>,
     pub targets: Vec<FileItem>,
     pub rows: Vec<VerifyRow>,
     pub checks: Option<Checks>,
@@ -81,7 +80,7 @@ pub struct VerifyState {
 impl VerifyState {
     fn new() -> Self {
         Self {
-            manifest: None,
+            manifests: Vec::new(),
             targets: Vec::new(),
             rows: Vec::new(),
             checks: None,
@@ -697,15 +696,12 @@ impl IntegrityApp {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: Some(SharedString::from("Integrity")),
         });
         cx.spawn(async move |this, cx| match rx.await {
             Ok(Ok(Some(paths))) => {
-                if let Some(path) = paths.first() {
-                    let path = path.clone();
-                    let _ = this.update(cx, |app, cx| app.pick_manifest_result(&path, cx));
-                }
+                let _ = this.update(cx, |app, cx| app.load_manifest_paths(&paths, cx));
             }
             Ok(Ok(None)) => {}
             Ok(Err(e)) => {
@@ -716,27 +712,45 @@ impl IntegrityApp {
         .detach();
     }
 
-    fn pick_manifest_result(&mut self, path: &Path, cx: &mut Context<Self>) {
-        match ops::load_manifest_inner(path) {
-            Ok(info) => {
-                let lang = self.lang();
-                self.status_left = format!("{} · {}", t(lang, "manifest"), info.name);
-                self.verify.checks = Some(info.checks.clone());
-                self.verify.manifest = Some(info);
-                cx.notify();
+    /// 批量载入清单（可多选/同时拖入多份）：合法的全部保留并合并输入检查计数。
+    pub fn load_manifest_paths(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        cx: &mut Context<Self>,
+    ) {
+        let mut infos = Vec::new();
+        let mut first_err: Option<String> = None;
+        for path in paths {
+            match ops::load_manifest_inner(path) {
+                Ok(info) => infos.push(info),
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
             }
-            Err(e) => self.show_toast(e, cx),
         }
-    }
-
-    pub fn load_manifest_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        match ops::load_manifest_inner(path) {
-            Ok(info) => {
-                self.verify.checks = Some(info.checks.clone());
-                self.verify.manifest = Some(info);
-                cx.notify();
+        if infos.is_empty() {
+            if let Some(e) = first_err {
+                self.show_toast(e, cx);
             }
-            Err(e) => self.show_toast(e, cx),
+            return;
+        }
+        let lang = self.lang();
+        self.status_left = if infos.len() == 1 {
+            format!("{} · {}", t(lang, "manifest"), infos[0].name)
+        } else {
+            format!("{} {}", infos.len(), t(lang, "manifests"))
+        };
+        let mut checks = Checks::default();
+        for info in &infos {
+            checks.merge(&info.checks);
+        }
+        self.verify.checks = Some(checks);
+        self.verify.manifests = infos;
+        cx.notify();
+        if let Some(e) = first_err {
+            self.show_toast(e, cx);
         }
     }
 
@@ -767,7 +781,7 @@ impl IntegrityApp {
     }
 
     pub fn verify_remove_manifest(&mut self, cx: &mut Context<Self>) {
-        self.verify.manifest = None;
+        self.verify.manifests.clear();
         self.verify.checks = None;
         cx.notify();
     }
@@ -778,7 +792,7 @@ impl IntegrityApp {
     }
 
     pub fn verify_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.verify.manifest = None;
+        self.verify.manifests.clear();
         self.verify.targets.clear();
         self.verify.rows.clear();
         self.verify.checks = None;
@@ -847,10 +861,16 @@ impl IntegrityApp {
         }
 
         self.verify.manual = false;
-        let Some(manifest) = self.verify.manifest.as_ref().map(|m| m.path.clone()) else {
+        let manifest_paths: Vec<std::path::PathBuf> = self
+            .verify
+            .manifests
+            .iter()
+            .map(|m| std::path::PathBuf::from(&m.path))
+            .collect();
+        if manifest_paths.is_empty() {
             self.pick_manifest(cx);
             return;
-        };
+        }
         self.verify.running = true;
         self.verify_seq = self.verify_seq.wrapping_add(1);
         let seq = self.verify_seq;
@@ -859,12 +879,11 @@ impl IntegrityApp {
         let progress: Arc<Mutex<Option<VerifyProgress>>> = Arc::new(Mutex::new(None));
         let result: Arc<Mutex<Option<VerifyOutcome>>> = Arc::new(Mutex::new(None));
         let (prog_bg, res_bg) = (progress.clone(), result.clone());
-        let manifest_path = std::path::PathBuf::from(manifest);
         cx.background_executor()
             .spawn(async move {
                 let p = prog_bg.clone();
-                let out = ops::run_verify_manifest_job(
-                    &manifest_path,
+                let out = ops::run_verify_manifests_job(
+                    &manifest_paths,
                     &targets,
                     chunk,
                     threads,
@@ -1057,7 +1076,7 @@ impl IntegrityApp {
             1 => {
                 let mid = 244.0 + (pw - 244.0) / 2.0;
                 if x < mid {
-                    self.load_manifest_path(&paths[0], cx);
+                    self.load_manifest_paths(paths, cx);
                 } else {
                     let items = ops::file_items(paths.to_vec(), &[]);
                     if !items.is_empty() {
