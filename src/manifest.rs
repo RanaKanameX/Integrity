@@ -10,6 +10,7 @@
 
 use crate::hash::Algo;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Checks {
@@ -257,6 +258,20 @@ fn parse_manifest_impl(text: &str, encoding: usize) -> ParseResult {
     }
 }
 
+/// 允许作为清单载入的文件扩展名（与旧版选择器过滤保持一致）。
+pub const MANIFEST_EXTENSIONS: [&str; 6] = ["md5", "sha1", "sha256", "sha512", "txt", "sums"];
+
+/// 载入前先按扩展名拦截，避免误选大文件时整体读入导致界面卡顿。
+pub fn has_manifest_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            MANIFEST_EXTENSIONS
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+}
+
 /// 由清单文件名推断算法；无法推断时回退到第一条摘要的长度。
 pub fn detect_algo(filename: &str, first_hash_len: Option<usize>) -> Option<Algo> {
     let low = filename.to_ascii_lowercase();
@@ -403,5 +418,22 @@ mod tests {
         assert_eq!(detect_algo("SHA256SUMS.sha256", None), Some(Algo::Sha256));
         assert_eq!(detect_algo("list.txt", Some(32)), Some(Algo::Md5));
         assert_eq!(detect_algo("list.txt", None), None);
+    }
+
+    #[test]
+    fn manifest_extension_guard() {
+        for name in [
+            "a.md5",
+            "a.sha1",
+            "a.sha256",
+            "sums.SHA512",
+            "list.txt",
+            "SHA256SUMS.sums",
+        ] {
+            assert!(has_manifest_extension(Path::new(name)), "{name}");
+        }
+        for name in ["a.bin", "a.exe", "a.iso", "a.sha256.bak", "README", ".sha256"] {
+            assert!(!has_manifest_extension(Path::new(name)), "{name}");
+        }
     }
 }

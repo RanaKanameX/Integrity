@@ -7,7 +7,7 @@
 <p align="center">Windows 本地文件哈希计算与校验工具</p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.1.2-0078D4?style=flat-square">&nbsp;
+  <img alt="version" src="https://img.shields.io/badge/version-2.1.3-0078D4?style=flat-square">&nbsp;
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4?style=flat-square&logo=windows11&logoColor=white">&nbsp;
   <img alt="rust" src="https://img.shields.io/badge/rust-1.77%2B-000000?style=flat-square&logo=rust&logoColor=white">&nbsp;
   <img alt="gpui" src="https://img.shields.io/badge/gpui-0.3-3D7A52?style=flat-square">&nbsp;
@@ -69,7 +69,7 @@ rustup target add x86_64-pc-windows-msvc
 cargo build --release
 ```
 
-需要 Windows SDK 的 `rc`（链接 `assets/windows/resources.res`）与 `fxc.exe`（编译 GPUI D3D11 着色器，自动从 Windows SDK 查找）。
+需要 Windows SDK 的 `rc.exe`（`build.rs` 将 `assets/windows/app.rc` 编译为资源并链入可执行文件）与 `fxc.exe`（编译 GPUI D3D11 着色器，自动从 Windows SDK 查找）。
 
 ### Linux 交叉编译
 
@@ -79,7 +79,7 @@ scripts/build-cross.sh
 
 脚本使用 `cargo-xwin`（自动拉取 Windows SDK/CRT）+ `lld-link`，产物为 `target/x86_64-pc-windows-msvc/release/Integrity.exe`。交叉构建时通过 `GPUI_SHADERS_DIR` 提供预先用 `fxc.exe` 编译好的 16 个 `.cso` 着色器（来自 Windows 上同版本 `gpui_renderer_d3d11` 的 `OUT_DIR`）。
 
-`assets/windows/resources.res` 由 `llvm-rc /nologo /fo assets/windows/resources.res assets/windows/app.rc` 生成并随源码提供，由 `build.rs` 通过 `rustc-link-arg-bins` 链入；版本号 2.1.2 写入 `app.rc`，图标源文件为 `assets/app.svg`（可用 `scripts/gen_assets.py` 重新生成 `assets/app.ico`、`assets/windows/app.ico` 与 `assets/icon64.rgba`）。
+`build.rs` 在 Windows 目标下按 `RC` 环境变量、`llvm-rc`、PATH 中的 `rc.exe`、Windows SDK 的 `rc.exe` 顺序查找资源编译器，将 `assets/windows/app.rc` 编译到 `OUT_DIR/resources.res` 并通过 `rustc-link-arg-bins` 链入，生成物不入库；版本号 2.1.3 写入 `app.rc`，图标源文件为 `assets/app.svg`（可用 `scripts/gen_assets.py` 重新生成 `assets/app.ico`、`assets/windows/app.ico` 与 `assets/icon64.png`）。
 
 构建时通过 `--remap-path-prefix` 重映射编译路径，产物内的 panic 位置信息不携带构建机的绝对路径（依赖统一映射到 `/dep/...`，本项目映射到 `/integrity/...`）。
 

@@ -15,6 +15,7 @@ use gpui::{
 };
 use integrity::hash::Algo;
 use integrity::i18n::{self, t};
+use integrity::manifest;
 use integrity::model::{self, Lang, Settings, TaskResult, ThemeMode, VerifyRow};
 use integrity::ops::{self, CalcOutcome, CalcProgress, ManifestInfo, VerifyOutcome, VerifyProgress};
 use integrity::{Checks, FileItem, HistoryDetail, HistoryItem};
@@ -153,6 +154,8 @@ impl IntegrityApp {
             cx.notify();
         });
         let history = model::load_history();
+        let mut calc = CalcState::new();
+        calc.algos = settings.restored_calc_algos();
         Self {
             status_left: t(lang, "ready").to_string(),
             settings,
@@ -160,7 +163,7 @@ impl IntegrityApp {
             page: 0,
             toast: None,
             toast_seq: 0,
-            calc: CalcState::new(),
+            calc,
             verify: VerifyState::new(),
             history,
             hist_sel: HashSet::new(),
@@ -242,6 +245,17 @@ impl IntegrityApp {
 
     pub fn set_default_algo(&mut self, algo: Algo, cx: &mut Context<Self>) {
         self.settings.default_algo = algo;
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn set_remember_calc_algos(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.remember_calc_algos = on;
+        if on {
+            self.settings.last_calc_algos = self.calc.algos.clone();
+        } else {
+            self.settings.last_calc_algos.clear();
+        }
         self.save_settings();
         cx.notify();
     }
@@ -424,6 +438,10 @@ impl IntegrityApp {
             }
         } else {
             self.calc.algos.push(a);
+        }
+        if self.settings.remember_calc_algos {
+            self.settings.last_calc_algos = self.calc.algos.clone();
+            self.save_settings();
         }
         cx.notify();
     }
@@ -718,9 +736,17 @@ impl IntegrityApp {
         paths: &[std::path::PathBuf],
         cx: &mut Context<Self>,
     ) {
+        let lang = self.lang();
         let mut infos = Vec::new();
         let mut first_err: Option<String> = None;
         for path in paths {
+            // 先按扩展名拦截，避免误选大文件时整体读入阻塞界面。
+            if !manifest::has_manifest_extension(path) {
+                if first_err.is_none() {
+                    first_err = Some(t(lang, "badManifestExt").to_string());
+                }
+                continue;
+            }
             match ops::load_manifest_inner(path) {
                 Ok(info) => infos.push(info),
                 Err(e) => {
@@ -736,7 +762,6 @@ impl IntegrityApp {
             }
             return;
         }
-        let lang = self.lang();
         self.status_left = if infos.len() == 1 {
             format!("{} · {}", t(lang, "manifest"), infos[0].name)
         } else {

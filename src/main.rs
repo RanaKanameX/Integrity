@@ -58,12 +58,12 @@ fn main() {
         })
         .detach();
 
-        let icon = image::RgbaImage::from_raw(
-            64,
-            64,
-            include_bytes!("../assets/icon64.rgba").to_vec(),
+        let icon = image::load_from_memory_with_format(
+            include_bytes!("../assets/icon64.png"),
+            image::ImageFormat::Png,
         )
-        .map(Arc::new);
+        .ok()
+        .map(|img| Arc::new(img.to_rgba8()));
 
         let bounds = Bounds::centered(None, size(px(1024.), px(680.)), cx);
         let options = WindowOptions {

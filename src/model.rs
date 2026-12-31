@@ -199,6 +199,10 @@ impl Lang {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     pub theme: ThemeMode,
@@ -207,6 +211,12 @@ pub struct Settings {
     pub default_algo: Algo,
     pub chunk: usize,
     pub threads: usize,
+    /// 是否记忆计算页上次选择的算法组合（「关于」页可开关）。
+    #[serde(default = "default_true")]
+    pub remember_calc_algos: bool,
+    /// 上次在计算页选择的算法（按选择顺序，启用记忆时在启动时恢复）。
+    #[serde(default)]
+    pub last_calc_algos: Vec<Algo>,
 }
 
 impl Default for Settings {
@@ -217,6 +227,8 @@ impl Default for Settings {
             default_algo: Algo::Sha256,
             chunk: 512 * 1024,
             threads: 4,
+            remember_calc_algos: true,
+            last_calc_algos: Vec::new(),
         }
     }
 }
@@ -322,6 +334,24 @@ impl Settings {
     pub fn save(&self) -> io::Result<()> {
         write_json("settings.json", self)
     }
+
+    /// 启动时计算页应恢复的算法组合：未启用记忆或未保存过时使用默认全选。
+    pub fn restored_calc_algos(&self) -> Vec<Algo> {
+        if !self.remember_calc_algos {
+            return Algo::ALL.to_vec();
+        }
+        let mut out = Vec::new();
+        for &a in &self.last_calc_algos {
+            if !out.contains(&a) {
+                out.push(a);
+            }
+        }
+        if out.is_empty() {
+            Algo::ALL.to_vec()
+        } else {
+            out
+        }
+    }
 }
 
 pub fn load_history() -> Vec<HistoryItem> {
@@ -393,6 +423,26 @@ mod tests {
         let back: Settings = serde_json::from_str(&txt).unwrap();
         assert_eq!(back.theme, ThemeMode::System);
         assert_eq!(back.default_algo, Algo::Sha256);
+        assert!(back.remember_calc_algos);
+        assert_eq!(back.restored_calc_algos(), Algo::ALL.to_vec());
+
+        // 旧版 settings.json 无新字段时仍可载入，记忆默认开启。
+        let legacy = r#"{"theme":"System","default_algo":"SHA-256","chunk":524288,"threads":4}"#;
+        let old: Settings = serde_json::from_str(legacy).unwrap();
+        assert!(old.remember_calc_algos);
+        assert_eq!(old.restored_calc_algos(), Algo::ALL.to_vec());
+
+        // 记忆关闭时忽略保存的组合；启用时按原顺序恢复并去重。
+        let mut s2 = Settings::default();
+        s2.remember_calc_algos = true;
+        s2.last_calc_algos = vec![Algo::Sha512, Algo::Md5, Algo::Sha512];
+        assert_eq!(s2.restored_calc_algos(), vec![Algo::Sha512, Algo::Md5]);
+        s2.remember_calc_algos = false;
+        assert_eq!(s2.restored_calc_algos(), Algo::ALL.to_vec());
+        let txt = serde_json::to_string(&s2).unwrap();
+        let back2: Settings = serde_json::from_str(&txt).unwrap();
+        assert!(!back2.remember_calc_algos);
+        assert_eq!(back2.last_calc_algos, vec![Algo::Sha512, Algo::Md5, Algo::Sha512]);
 
         let h = vec![HistoryItem {
             id: 1,

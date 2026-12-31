@@ -1041,7 +1041,7 @@ impl IntegrityApp {
                     .font(sans_font(FontWeight::NORMAL))
                     .text_size(px(12.))
                     .text_color(p.t3)
-                    .child("2.1.2")
+                    .child("2.1.3")
                     .child("GPUI"),
             )
     }
@@ -2603,6 +2603,21 @@ impl IntegrityApp {
                 })),
             );
         }
+        let mut remember_seg = seg_wrap(p);
+        for (i, (key, on)) in [("on", true), ("off", false)].into_iter().enumerate() {
+            remember_seg = remember_seg.child(
+                seg_item(
+                    ("remember-algo", i),
+                    t(lang, key),
+                    self.settings.remember_calc_algos == on,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.set_remember_calc_algos(on, cx)
+                })),
+            );
+        }
         let settings_card = card(p)
             .pt(px(4.))
             .pb(px(4.))
@@ -2610,6 +2625,7 @@ impl IntegrityApp {
             .child(set_row(t(lang, "theme"), theme_seg, false, p))
             .child(set_row(t(lang, "lang"), lang_seg, false, p))
             .child(set_row(t(lang, "defaultAlgo"), default_seg, false, p))
+            .child(set_row(t(lang, "rememberCalcAlgos"), remember_seg, false, p))
             .child(set_row(
                 t(lang, "chunkSize"),
                 self.select_box(SelectKind::ChunkAbout, 132., false, cx, p),
@@ -2630,7 +2646,7 @@ impl IntegrityApp {
                 .min_w(px(0.))
                 .child(kv2_row(
                     t(lang, "version"),
-                    "2.1.2",
+                    "2.1.3",
                     t(lang, "build"),
                     format!("GPUI 0.3 · Rust · {}", env!("INTEGRITY_TARGET")),
                     p,

@@ -1,7 +1,7 @@
 /target
 /gen
 *.res
-!assets/windows/resources.res
 *.o
 *.pdb
 .DS_Store
+assets/icon64.rgba

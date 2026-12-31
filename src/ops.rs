@@ -75,7 +75,11 @@ pub fn file_items(paths: Vec<PathBuf>, ids: &[u64]) -> Vec<FileItem> {
 }
 
 /// 读取并解析清单文件（旧版 `load_manifest_inner`）。
+/// 先校验扩展名，避免误选大文件时整体读入造成界面卡顿。
 pub fn load_manifest_inner(path: &Path) -> Result<ManifestInfo, String> {
+    if !manifest::has_manifest_extension(path) {
+        return Err("清单文件扩展名不支持".into());
+    }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let parsed: ParseResult = manifest::parse_manifest_bytes(&bytes);
     let name = path
@@ -190,8 +194,29 @@ pub fn run_verify_manifest_job(
     run_verify_manifests_job(&paths, targets, chunk, threads, cancel, on_progress)
 }
 
-/// 批量清单校验：一次载入多份清单（如同时拖入 001.sha256 与 002.sha256），
-/// 各清单条目分别在其所在目录解析同名目标文件，再回落到所选目标文件。
+/// 当前所选目标文件是否对应清单条目名：条目可以带相对子目录，
+/// 逐级匹配路径后缀，并兼容 `/` 与 `\` 两种分隔符。
+fn target_matches_entry(target: &Path, entry_name: &str) -> bool {
+    let entry_parts: Vec<&str> = entry_name
+        .split(|c| c == '/' || c == '\\')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    if entry_parts.is_empty() {
+        return false;
+    }
+    let t = target.to_string_lossy();
+    let target_parts: Vec<&str> = t
+        .split(|c| c == '/' || c == '\\')
+        .filter(|p| !p.is_empty())
+        .collect();
+    target_parts.len() >= entry_parts.len()
+        && target_parts[target_parts.len() - entry_parts.len()..] == entry_parts[..]
+}
+
+/// 批量清单校验：一次载入多份清单（如同时拖入 001.sha256 与 002.sha256）。
+/// 未选择目标文件时，各清单条目分别在所在目录解析同名文件；选择了目标文件时，
+/// 条目只与所选目标匹配，且每个所选目标都必须被清单条目覆盖，
+/// 未对应上的目标记为错误，避免清单与文件不完全对应却显示全部通过。
 /// 行按清单顺序汇总，`manifest` 字段记录来源清单名，输入检查计数合并累计。
 pub fn run_verify_manifests_job(
     manifest_paths: &[PathBuf],
@@ -215,7 +240,12 @@ pub fn run_verify_manifests_job(
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| manifest_path.to_string_lossy().into_owned());
-        let bytes = match std::fs::read(manifest_path) {
+        let loaded = if manifest::has_manifest_extension(manifest_path) {
+            std::fs::read(manifest_path).map_err(|e| e.to_string())
+        } else {
+            Err("清单文件扩展名不支持".into())
+        };
+        let bytes = match loaded {
             Ok(b) => b,
             Err(e) => {
                 return VerifyOutcome {
@@ -223,7 +253,7 @@ pub fn run_verify_manifests_job(
                     rows: Vec::new(),
                     checks: None,
                     error: Some(if single {
-                        e.to_string()
+                        e
                     } else {
                         format!("{}: {}", mname, e)
                     }),
@@ -241,6 +271,11 @@ pub fn run_verify_manifests_job(
     }
 
     let target_paths: Vec<PathBuf> = targets.to_vec();
+    let has_targets = !target_paths.is_empty();
+    let used_targets: Vec<AtomicBool> = target_paths
+        .iter()
+        .map(|_| AtomicBool::new(false))
+        .collect();
     let should_cancel = || cancel.load(Ordering::SeqCst);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads.max(1))
@@ -252,7 +287,7 @@ pub fn run_verify_manifests_job(
         .flat_map(|job| job.entries.iter().map(move |e| (job, e)))
         .collect();
     let total = flat.len();
-    let rows: Vec<VerifyRow> = pool.install(|| {
+    let mut rows: Vec<VerifyRow> = pool.install(|| {
         use rayon::prelude::*;
         let counter = std::sync::atomic::AtomicUsize::new(0);
         flat.par_iter()
@@ -271,23 +306,23 @@ pub fn run_verify_manifests_job(
                     r.reason = Some(reason.clone());
                     return r;
                 }
-                // 目标定位：清单同目录相对路径优先，其次与所选目标按名称匹配
-                let resolved = {
+                // 目标定位：选择了目标文件时只匹配所选目标（不再扫描清单同目录），
+                // 未选择目标时在清单同目录解析相对路径。
+                let resolved = if has_targets {
+                    target_paths.iter().enumerate().find_map(|(i, t)| {
+                        if target_matches_entry(t, &e.name) {
+                            used_targets[i].store(true, Ordering::SeqCst);
+                            Some(t.clone())
+                        } else {
+                            None
+                        }
+                    })
+                } else {
                     let direct = job.dir.join(&e.name);
                     if direct.is_file() {
                         Some(direct)
                     } else {
-                        target_paths.iter().find_map(|t| {
-                            let tn = t
-                                .file_name()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_default();
-                            if tn == e.name || t.to_string_lossy().ends_with(&e.name) {
-                                Some(t.clone())
-                            } else {
-                                None
-                            }
-                        })
+                        None
                     }
                 };
                 let Some(tp) = resolved else {
@@ -323,8 +358,37 @@ pub fn run_verify_manifests_job(
             .collect()
     });
 
+    let canceled = cancel.load(Ordering::SeqCst);
+    if has_targets && !canceled {
+        let fallback_algo = jobs
+            .first()
+            .and_then(|j| j.entries.first().map(|e| e.algo))
+            .or_else(|| jobs.first().and_then(|j| manifest::detect_algo(&j.name, None)))
+            .unwrap_or(Algo::Sha256);
+        for (i, t) in target_paths.iter().enumerate() {
+            if used_targets[i].load(Ordering::SeqCst) {
+                continue;
+            }
+            let name = t
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| t.to_string_lossy().into_owned());
+            rows.push(VerifyRow {
+                file: name,
+                algo: fallback_algo,
+                expect: String::new(),
+                actual: None,
+                status: VerifyStatus::Error,
+                reason: Some("清单未包含".into()),
+                manifest: String::new(),
+                size: std::fs::metadata(t).map(|m| m.len()).unwrap_or(0),
+                chunks: 0,
+            });
+        }
+    }
+
     VerifyOutcome {
-        canceled: cancel.load(Ordering::SeqCst),
+        canceled,
         rows,
         checks: Some(checks),
         error: None,
@@ -916,6 +980,86 @@ mod tests {
     }
 
     #[test]
+    fn verify_manifest_and_targets_must_correspond() {
+        let dir = tmp_dir("verifycorr");
+        let f1 = dir.join("001");
+        let f2 = dir.join("002");
+        fs::write(&f1, b"one").unwrap();
+        fs::write(&f2, b"two").unwrap();
+        let h1 = hash_bytes(b"one", &[Algo::Sha256]).get(&Algo::Sha256).unwrap().clone();
+        let h2 = hash_bytes(b"two", &[Algo::Sha256]).get(&Algo::Sha256).unwrap().clone();
+        let m1 = dir.join("001.sha256");
+        let m2 = dir.join("002.sha256");
+        fs::write(&m1, format!("{}  001\n", h1)).unwrap();
+        fs::write(&m2, format!("{}  002\n", h2)).unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // 多份清单但只选了 001 目标：002 的条目不能从清单目录直接通过
+        let out = run_verify_manifests_job(
+            &[m1.clone(), m2.clone()],
+            &[f1.clone()],
+            4096,
+            2,
+            &cancel,
+            &|_| {},
+        );
+        assert!(out.error.is_none());
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.rows[0].file, "001");
+        assert_eq!(out.rows[0].status, VerifyStatus::Match);
+        assert_eq!(out.rows[1].file, "002");
+        assert_eq!(out.rows[1].status, VerifyStatus::Error);
+        assert_eq!(out.rows[1].reason.as_deref(), Some("文件缺失"));
+
+        // 清单与目标完全对应：全部匹配
+        let out = run_verify_manifests_job(
+            &[m1.clone(), m2.clone()],
+            &[f1.clone(), f2.clone()],
+            4096,
+            2,
+            &cancel,
+            &|_| {},
+        );
+        assert_eq!(out.rows.len(), 2);
+        assert!(out.rows.iter().all(|r| r.status == VerifyStatus::Match));
+
+        // 只有 001.sha256 却多选了 002 目标：002 必须报错而不是被忽略
+        let out = run_verify_manifests_job(
+            &[m1.clone()],
+            &[f1.clone(), f2.clone()],
+            4096,
+            2,
+            &cancel,
+            &|_| {},
+        );
+        assert!(out.error.is_none());
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.rows[0].file, "001");
+        assert_eq!(out.rows[0].status, VerifyStatus::Match);
+        assert_eq!(out.rows[1].file, "002");
+        assert_eq!(out.rows[1].status, VerifyStatus::Error);
+        assert_eq!(out.rows[1].reason.as_deref(), Some("清单未包含"));
+
+        // 未选择目标文件时保持原有行为：按清单同目录解析
+        let out = run_verify_manifests_job(&[m1, m2], &[], 4096, 2, &cancel, &|_| {});
+        assert_eq!(out.rows.len(), 2);
+        assert!(out.rows.iter().all(|r| r.status == VerifyStatus::Match));
+
+        // 带相对子目录的条目与所选目标逐级匹配
+        let sub = dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let data = sub.join("data.bin");
+        fs::write(&data, b"alpha").unwrap();
+        let hs = hash_bytes(b"alpha", &[Algo::Sha256]).get(&Algo::Sha256).unwrap().clone();
+        let ms = dir.join("data.sha256");
+        fs::write(&ms, format!("{}  sub/data.bin\n", hs)).unwrap();
+        let out = run_verify_manifests_job(&[ms], &[data], 4096, 1, &cancel, &|_| {});
+        assert_eq!(out.rows.len(), 1);
+        assert_eq!(out.rows[0].status, VerifyStatus::Match);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn verify_value_job_matches_and_mismatches() {
         let dir = tmp_dir("verifyval");
         let a = dir.join("a.bin");
@@ -951,6 +1095,24 @@ mod tests {
         assert_eq!(info.entries, 0);
         assert!(info.checks.format >= 1);
         assert!(load_manifest_inner(&dir.join("nope")).is_err());
+        let txt = dir.join("LIST.TXT");
+        fs::write(&txt, format!("{}  a\n", hash_bytes(b"a", &[Algo::Sha256]).get(&Algo::Sha256).unwrap())).unwrap();
+        assert_eq!(load_manifest_inner(&txt).unwrap().entries, 1);
+        let bin = dir.join("blob.bin");
+        fs::write(&bin, "not-a-manifest").unwrap();
+        assert!(load_manifest_inner(&bin).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_job_rejects_unsupported_extension_without_reading() {
+        let dir = tmp_dir("badext");
+        let bin = dir.join("blob.bin");
+        fs::write(&bin, "not-a-manifest").unwrap();
+        let cancel = AtomicBool::new(false);
+        let out = run_verify_manifest_job(&bin, &[], 4096, 1, &cancel, &|_| {});
+        assert!(out.error.is_some());
+        assert!(out.rows.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
